@@ -94,7 +94,11 @@ describe("RAG scoring and grounded verification", () => {
 
   it("returns no-answer when user has zero ready documents", async () => {
     vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
-    vi.spyOn(DocumentModel, "countDocuments").mockResolvedValue(0 as never);
+    vi.spyOn(DocumentModel, "find").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([]),
+      }),
+    } as never);
 
     const ownerId = new Types.ObjectId().toHexString();
     const res = await answerQuestionForUser(ownerId, "Any question?");
@@ -102,13 +106,17 @@ describe("RAG scoring and grounded verification", () => {
     expect(res.text).toMatch(/ready documents/i);
   });
 
-  it("scopes retrieval strictly by ownerId and isCurrent: true and renumbers verified citations", async () => {
+  it("scopes retrieval strictly by ownerId, ready documents, and isCurrent: true and expands grouped citations", async () => {
     vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
-    vi.spyOn(DocumentModel, "countDocuments").mockResolvedValue(1 as never);
-    vi.spyOn(aiMod, "generateEmbeddings").mockResolvedValue(null);
-
     const ownerId = new Types.ObjectId();
     const docId = new Types.ObjectId();
+
+    const docFindSpy = vi.spyOn(DocumentModel, "find").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([{ _id: docId }]),
+      }),
+    } as never);
+    vi.spyOn(aiMod, "generateEmbeddings").mockResolvedValue(null);
 
     const findSpy = vi.spyOn(ChunkModel, "find").mockReturnValue({
       lean: vi.fn().mockResolvedValue([
@@ -156,11 +164,15 @@ describe("RAG scoring and grounded verification", () => {
     vi.spyOn(aiMod, "generateGroundedJson").mockResolvedValue(
       JSON.stringify({
         supported: true,
-        answer: "Termination requires **90 days** written notice [1].",
+        answer: "Termination requires **90 days** written notice [1, 2].",
         usedCitations: [
           {
             chunkIndex: 1,
             exactQuote: "upon 90 days written notice",
+          },
+          {
+            chunkIndex: 2,
+            highlightRow: 0,
           },
         ],
       }),
@@ -171,28 +183,82 @@ describe("RAG scoring and grounded verification", () => {
       "What is the termination notice period?",
     );
 
+    expect(docFindSpy).toHaveBeenCalledWith({
+      ownerId,
+      status: "ready",
+    });
     expect(findSpy).toHaveBeenCalledWith({
       ownerId,
+      documentId: { $in: [docId] },
       isCurrent: true,
     });
     expect(answer.kind).toBe("grounded");
     if (answer.kind === "grounded") {
-      expect(answer.text).toContain("[1]");
-      expect(answer.citations).toHaveLength(1);
+      expect(answer.text).toContain("[1][2]");
+      expect(answer.citations).toHaveLength(2);
       expect(answer.citations[0].docName).toBe("Agreement.pdf");
       expect(answer.citations[0].version).toBe(3);
       expect(answer.citations[0].page).toBe(17);
       expect(answer.citations[0].passage).toBe("upon 90 days written notice");
       expect(answer.citations[0].before).toContain("Either party may terminate for convenience ");
+      expect(answer.citations[1].kind).toBe("table");
+      expect(answer.citations[1].table?.highlightRow).toBe(0);
     }
+  });
+
+  it("allows broad Summarize queries even without embeddings or lexical overlap", async () => {
+    vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
+    const ownerId = new Types.ObjectId();
+    const docId = new Types.ObjectId();
+
+    vi.spyOn(DocumentModel, "find").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([{ _id: docId }]),
+      }),
+    } as never);
+
+    vi.spyOn(ChunkModel, "find").mockReturnValue({
+      lean: vi.fn().mockResolvedValue([
+        {
+          _id: new Types.ObjectId(),
+          ownerId,
+          documentId: docId,
+          docName: "NDA.pdf",
+          version: 1,
+          isCurrent: true,
+          page: 1,
+          chunkIndex: 0,
+          kind: "text",
+          passage: "Mutual confidentiality obligations remain in effect for three years.",
+          searchableText: "Mutual confidentiality obligations remain in effect for three years.",
+          flaggedInstruction: false,
+        },
+      ]),
+    } as never);
+
+    const llmSpy = vi.spyOn(aiMod, "generateGroundedJson").mockResolvedValue(
+      JSON.stringify({
+        supported: true,
+        answer: "Confidentiality obligations last **three years** [1].",
+        usedCitations: [{ chunkIndex: 1 }],
+      }),
+    );
+
+    const answer = await answerQuestionForUser(ownerId.toHexString(), "Summarize this");
+    expect(llmSpy).toHaveBeenCalledTimes(1);
+    expect(answer.kind).toBe("grounded");
   });
 
   it("returns no-answer with closest passage when LLM marks unsupported or query has zero overlap", async () => {
     vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
-    vi.spyOn(DocumentModel, "countDocuments").mockResolvedValue(1 as never);
-
     const ownerId = new Types.ObjectId();
     const docId = new Types.ObjectId();
+
+    vi.spyOn(DocumentModel, "find").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([{ _id: docId }]),
+      }),
+    } as never);
 
     vi.spyOn(ChunkModel, "find").mockReturnValue({
       lean: vi.fn().mockResolvedValue([

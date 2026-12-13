@@ -61,6 +61,7 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][] | 
             model: provider.embeddingModel,
             input: batch,
           }),
+          signal: AbortSignal.timeout(45_000),
         });
         if (!res.ok) return null;
         const json = (await res.json()) as {
@@ -89,6 +90,7 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][] | 
               content: { parts: [{ text }] },
             })),
           }),
+          signal: AbortSignal.timeout(45_000),
         },
       );
       if (!res.ok) return null;
@@ -135,6 +137,7 @@ export async function generateGroundedJson(
           Authorization: `Bearer ${provider.apiKey}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(45_000),
       });
     };
 
@@ -177,6 +180,7 @@ export async function generateGroundedJson(
           responseMimeType: "application/json",
         },
       }),
+      signal: AbortSignal.timeout(45_000),
     },
   );
 

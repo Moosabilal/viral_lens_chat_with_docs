@@ -74,11 +74,11 @@ describe("document parser", () => {
     expect(prose).toContain("Additional notes apply.");
   });
 
-  it("extracts tab-aligned tables", () => {
+  it("extracts tab-aligned tables and preserves empty cells", () => {
     const input = [
       "Region\tRevenue\tMargin",
       "North America\t412.0\t21.4%",
-      "EMEA\t268.5\t17.9%",
+      "EMEA\t\t17.9%",
       "APAC\t190.3\t12.2%",
     ].join("\n");
 
@@ -86,6 +86,92 @@ describe("document parser", () => {
     expect(tables).toHaveLength(1);
     expect(tables[0].head).toEqual(["Region", "Revenue", "Margin"]);
     expect(tables[0].rows).toHaveLength(3);
+    expect(tables[0].rows[1]).toEqual(["EMEA", "", "17.9%"]);
+  });
+
+  it("parses CSV files as structured tables", async () => {
+    const csv = Buffer.from(
+      '\uFEFFRegion,Revenue,"Notes, Q4"\nNorth America,412.0,"Strong ""core"" growth"\nEMEA,268.5,Steady\n',
+      "utf8",
+    );
+    const parsed = await parseDocumentBuffer(csv, "metrics.csv", "text/csv");
+    expect(parsed.tableCount).toBe(1);
+    expect(parsed.pages[0].tables[0].head).toEqual(["Region", "Revenue", "Notes, Q4"]);
+    expect(parsed.pages[0].tables[0].rows[0]).toEqual([
+      "North America",
+      "412.0",
+      'Strong "core" growth',
+    ]);
+  });
+
+  it("parses real DOCX files with tables and preserves 1x1 layout table prose", async () => {
+    function crc32(buf: Buffer): number {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) {
+        c ^= buf[i];
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function makeZip(files: Record<string, string>): Buffer {
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+      for (const [name, content] of Object.entries(files)) {
+        const data = Buffer.from(content, "utf8");
+        const nameBuf = Buffer.from(name, "utf8");
+        const crc = crc32(data);
+        const local = Buffer.alloc(30 + nameBuf.length);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(local, 30);
+        localParts.push(local, data);
+
+        const central = Buffer.alloc(46 + nameBuf.length);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(data.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt32LE(offset, 42);
+        nameBuf.copy(central, 46);
+        centralParts.push(central);
+        offset += local.length + data.length;
+      }
+      const centralBuf = Buffer.concat(centralParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(Object.keys(files).length, 8);
+      eocd.writeUInt16LE(Object.keys(files).length, 10);
+      eocd.writeUInt32LE(centralBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, centralBuf, eocd]);
+    }
+
+    const docxBuf = makeZip({
+      "[Content_Types].xml":
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "_rels/.rels":
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+      "word/document.xml":
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Callout: 30 days notice applies.</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Tier</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>SLA</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>P1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>15 minutes</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>',
+    });
+
+    const parsed = await parseDocumentBuffer(
+      docxBuf,
+      "policy.docx",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    expect(parsed.tableCount).toBe(1);
+    expect(parsed.pages[0].text).toContain("Callout: 30 days notice applies.");
+    expect(parsed.pages[0].tables[0].head).toEqual(["Tier", "SLA"]);
+    expect(parsed.pages[0].tables[0].rows[0]).toEqual(["P1", "15 minutes"]);
   });
 
   it("splits TXT files by form feed into pages and rejects empty files", async () => {

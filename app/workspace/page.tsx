@@ -146,10 +146,21 @@ export default function Workspace() {
   const replaceTarget = useRef<Doc | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const pollingIds = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const say = useCallback((m: string) => {
+    if (!mountedRef.current) return;
     setToast(m);
-    setTimeout(() => setToast((t) => (t === m ? null : t)), 4500);
+    setTimeout(() => {
+      if (mountedRef.current) setToast((t) => (t === m ? null : t));
+    }, 4500);
   }, []);
 
   const pollIngestion = useCallback(
@@ -157,15 +168,36 @@ export default function Workspace() {
       if (pollingIds.current.has(docId)) return;
       pollingIds.current.add(docId);
 
+      let transientErrors = 0;
       try {
         for (let attempt = 0; attempt < 180; attempt++) {
           await new Promise((r) => setTimeout(r, 650));
-          const latest = await getDocument(docId);
+          if (!mountedRef.current) break;
+
+          let latest: Doc;
+          try {
+            latest = await getDocument(docId);
+            transientErrors = 0;
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              if (mountedRef.current) router.replace("/login");
+              return;
+            }
+            if (err instanceof ApiError && err.status === 404) {
+              break;
+            }
+            transientErrors++;
+            if (transientErrors >= 3) throw err;
+            continue;
+          }
+
+          if (!mountedRef.current) break;
           setStages((s) => ({ ...s, [docId]: latest.ingestStage ?? 0 }));
           setDocs((prev) => prev.map((d) => (d.id === docId ? latest : d)));
 
           if (latest.status === "ready") {
             const refreshed = await listDocuments();
+            if (!mountedRef.current) break;
             setDocs(refreshed);
             say(
               replacedDoc
@@ -175,12 +207,19 @@ export default function Workspace() {
             break;
           }
 
+          if (latest.status === "superseded") {
+            const refreshed = await listDocuments();
+            if (mountedRef.current) setDocs(refreshed);
+            break;
+          }
+
           if (latest.status === "failed") {
             say(latest.errorMessage || `Failed to process ${latest.name}.`);
             break;
           }
         }
       } catch (err) {
+        if (!mountedRef.current) return;
         if (err instanceof ApiError && err.status === 401) {
           router.replace("/login");
           return;

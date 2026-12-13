@@ -58,6 +58,91 @@ function normalizeTableGrid(grid: string[][], fallbackCaption: string): Extracte
   };
 }
 
+function parseCsvRecords(raw: string): string[][] {
+  const records: string[][] = [];
+  let row: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < raw.length && raw[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(current.replace(/\s+/g, " ").trim());
+      current = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && raw[i + 1] === "\n") i++;
+      row.push(current.replace(/\s+/g, " ").trim());
+      current = "";
+      if (row.some((c) => c.length > 0)) {
+        records.push(row);
+      }
+      row = [];
+    } else {
+      current += ch;
+    }
+  }
+
+  row.push(current.replace(/\s+/g, " ").trim());
+  if (row.some((c) => c.length > 0)) {
+    records.push(row);
+  }
+  return records;
+}
+
+export async function parseCsvBuffer(buffer: Buffer): Promise<ParsedDocument> {
+  const raw = buffer.toString("utf-8").replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
+  if (!raw) {
+    throw new AppError("The uploaded CSV file is empty.", 400, "EMPTY_DOCUMENT");
+  }
+
+  const records = parseCsvRecords(raw);
+  if (records.length < 2 || Math.max(...records.map((r) => r.length)) < 2) {
+    return parseTxtBuffer(buffer);
+  }
+
+  const head = records[0];
+  const dataRows = records.slice(1);
+  const rowsPerPage = 50;
+  const pages: ParsedPage[] = [];
+
+  for (let i = 0; i < dataRows.length; i += rowsPerPage) {
+    const pageNum = Math.floor(i / rowsPerPage) + 1;
+    const slice = dataRows.slice(i, i + rowsPerPage);
+    const table = normalizeTableGrid(
+      [head, ...slice],
+      `CSV Table (Page ${pageNum})`,
+    );
+    const summaryText = slice
+      .map((r) => r.map((c, idx) => `${head[idx] || `Col ${idx + 1}`}: ${c}`).join(" | "))
+      .join("\n");
+
+    pages.push({
+      page: pageNum,
+      text: summaryText,
+      tables: table ? [table] : [],
+    });
+  }
+
+  return {
+    pages,
+    pageCount: pages.length,
+    tableCount: pages.reduce((sum, p) => sum + p.tables.length, 0),
+  };
+}
+
 /** Extracts markdown pipe tables or tab/multi-space aligned tables from plain text. */
 export function extractTextTables(text: string, pageNum: number): {
   tables: ExtractedTable[];
@@ -109,11 +194,13 @@ export function extractTextTables(text: string, pageNum: number): {
 
     // 2. Tab-delimited or multi-space aligned table (3+ consecutive lines with >=2 columns)
     const splitColumns = (l: string): string[] | null => {
+      if (!l.trim()) return null;
       if (l.includes("\t")) {
-        const cols = l.split(/\t+/).map((c) => c.trim()).filter(Boolean);
-        return cols.length >= 2 ? cols : null;
+        const cols = l.split("\t").map((c) => c.trim());
+        const nonEmpty = cols.filter(Boolean).length;
+        return cols.length >= 2 && nonEmpty >= 1 ? cols : null;
       }
-      const cols = l.trim().split(/\s{3,}/).map((c) => c.trim()).filter(Boolean);
+      const cols = l.trim().split(/\s{3,}/).map((c) => c.trim());
       return cols.length >= 2 ? cols : null;
     };
 
@@ -153,7 +240,7 @@ export function extractTextTables(text: string, pageNum: number): {
 }
 
 export async function parseTxtBuffer(buffer: Buffer): Promise<ParsedDocument> {
-  const raw = buffer.toString("utf-8").replace(/\u0000/g, "").trim();
+  const raw = buffer.toString("utf-8").replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
   if (!raw) {
     throw new AppError("The uploaded text file is empty.", 400, "EMPTY_DOCUMENT");
   }
@@ -227,7 +314,11 @@ export async function parseDocxBuffer(buffer: Buffer): Promise<ParsedDocument> {
       tables.push(normalized);
       return `\n\n[[TABLE_MARKER_${tables.length - 1}]]\n\n`;
     }
-    return "\n";
+    const fallbackText = grid
+      .map((r) => r.filter(Boolean).join(" — "))
+      .filter(Boolean)
+      .join("\n");
+    return fallbackText ? `\n${fallbackText}\n` : "\n";
   });
 
   const plainWithMarkers = htmlWithoutTables
@@ -353,10 +444,12 @@ export async function parseDocumentBuffer(
   ) {
     return parseDocxBuffer(buffer);
   }
+  if (lower.endsWith(".csv") || mimeType === "text/csv") {
+    return parseCsvBuffer(buffer);
+  }
   if (
     lower.endsWith(".txt") ||
     lower.endsWith(".md") ||
-    lower.endsWith(".csv") ||
     mimeType.startsWith("text/")
   ) {
     return parseTxtBuffer(buffer);

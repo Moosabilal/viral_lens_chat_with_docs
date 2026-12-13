@@ -97,13 +97,31 @@ export async function processDocumentIngestion(params: {
       builtChunks.map((c) => c.searchableText),
     );
 
-    // Insert chunks as current (only after all stages succeed)
+    // Ensure document was not deleted while parsing/embedding was in flight
+    const stillExistsBeforeInsert = await DocumentModel.exists({ _id: doc._id, ownerId });
+    if (!stillExistsBeforeInsert) {
+      return;
+    }
+
+    // Check whether a newer version in the same lineage already became ready
+    const newerReadyExists = replacesId
+      ? await DocumentModel.exists({
+          ownerId,
+          lineageId: doc.lineageId,
+          version: { $gt: doc.version },
+          status: "ready",
+        })
+      : null;
+
+    const shouldBeCurrent = !newerReadyExists;
+
+    // Insert chunks (only after all stages succeed)
     const chunkDocs = builtChunks.map((c, idx) => ({
       ownerId: new Types.ObjectId(ownerId),
       documentId: doc._id,
       docName: doc.name,
       version: doc.version,
-      isCurrent: true,
+      isCurrent: shouldBeCurrent,
       page: c.page,
       chunkIndex: c.chunkIndex,
       kind: c.kind,
@@ -118,37 +136,41 @@ export async function processDocumentIngestion(params: {
 
     await ChunkModel.insertMany(chunkDocs);
 
-    // Retire superseded version(s) atomically so old versions never answer future queries
-    if (replacesId) {
-      const oldDoc = await DocumentModel.findOne({ _id: replacesId, ownerId });
-      if (oldDoc) {
-        const retiredDocs = await DocumentModel.find({
-          ownerId,
-          lineageId: oldDoc.lineageId,
-          _id: { $ne: doc._id },
-          status: { $in: ["ready", "processing"] },
-        }).select("_id");
+    // Re-check document existence after insert in case DELETE ran concurrently with insertMany
+    const stillExistsAfterInsert = await DocumentModel.exists({ _id: doc._id, ownerId });
+    if (!stillExistsAfterInsert) {
+      await ChunkModel.deleteMany({ documentId: doc._id, ownerId }).catch(() => {});
+      return;
+    }
 
-        const retiredIds = retiredDocs.map((d) => d._id);
-        if (retiredIds.length > 0) {
-          await DocumentModel.updateMany(
-            { _id: { $in: retiredIds }, ownerId },
-            { $set: { status: "superseded" } },
-          );
-          await ChunkModel.updateMany(
-            { documentId: { $in: retiredIds }, ownerId },
-            { $set: { isCurrent: false } },
-          );
-        }
+    // Retire strictly older versions in the same lineage so they never answer future queries
+    if (replacesId && shouldBeCurrent) {
+      const retiredDocs = await DocumentModel.find({
+        ownerId,
+        lineageId: doc.lineageId,
+        version: { $lt: doc.version },
+        status: { $in: ["ready", "processing"] },
+      }).select("_id");
+
+      const retiredIds = retiredDocs.map((d) => d._id);
+      if (retiredIds.length > 0) {
+        await DocumentModel.updateMany(
+          { _id: { $in: retiredIds }, ownerId },
+          { $set: { status: "superseded" } },
+        );
+        await ChunkModel.updateMany(
+          { documentId: { $in: retiredIds }, ownerId },
+          { $set: { isCurrent: false } },
+        );
       }
     }
 
-    // Stage 3: Ready
-    await DocumentModel.updateOne(
+    // Stage 3: Ready (or superseded if a newer version finished first)
+    const updateRes = await DocumentModel.updateOne(
       { _id: doc._id, ownerId },
       {
         $set: {
-          status: "ready",
+          status: shouldBeCurrent ? "ready" : "superseded",
           ingestStage: 3,
           pages: parsed.pageCount,
           tables: parsed.tableCount,
@@ -156,6 +178,10 @@ export async function processDocumentIngestion(params: {
         },
       },
     );
+
+    if (updateRes.matchedCount === 0) {
+      await ChunkModel.deleteMany({ documentId: doc._id, ownerId }).catch(() => {});
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to process document.";
     await ChunkModel.deleteMany({ documentId: doc._id, ownerId }).catch(() => {});

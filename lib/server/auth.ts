@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { connectDB } from "./db";
@@ -8,6 +8,19 @@ import type { UserPublic } from "@/lib/types";
 
 export const SESSION_COOKIE_NAME = "vl_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+function shouldUseSecureCookie(): boolean {
+  if (process.env.COOKIE_SECURE === "true") return true;
+  if (process.env.COOKIE_SECURE === "false") return false;
+  try {
+    const h = headers();
+    const proto = h.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    if (proto) return proto === "https";
+  } catch {
+    // Outside request context (e.g., unit tests)
+  }
+  return false;
+}
 
 function getJwtSecretBytes(): Uint8Array {
   const raw = process.env.JWT_SECRET?.trim() || process.env.SESSION_SECRET?.trim();
@@ -60,7 +73,7 @@ export function setSessionCookie(token: string) {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookie(),
     maxAge: SESSION_TTL_SECONDS,
   });
 }
@@ -70,7 +83,7 @@ export function clearSessionCookie() {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookie(),
     maxAge: 0,
   });
 }

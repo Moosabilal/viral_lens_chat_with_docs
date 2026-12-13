@@ -17,6 +17,18 @@ export function handleApiError(err: unknown) {
     );
   }
 
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === 11000
+  ) {
+    return NextResponse.json(
+      { error: "An account with this email already exists.", code: "EMAIL_IN_USE" },
+      { status: 409 },
+    );
+  }
+
   console.error("[ViralLens API Error]", err);
   const message =
     err instanceof Error ? err.message : "An unexpected server error occurred.";

@@ -6,7 +6,7 @@ import { connectDB } from "@/lib/server/db";
 import { DocumentModel, toDocDTO } from "@/lib/server/models";
 import { AppError } from "@/lib/server/errors";
 import { handleApiError } from "@/lib/server/http";
-import { processDocumentIngestion, saveGridFSBuffer } from "@/lib/server/ingest";
+import { deleteGridFSFile, processDocumentIngestion, saveGridFSBuffer } from "@/lib/server/ingest";
 
 export const dynamic = "force-dynamic";
 
@@ -92,29 +92,42 @@ export async function POST(req: Request) {
       version = (latestInLineage?.version ?? targetDoc.version) + 1;
     }
 
+    const safeName =
+      fileEntry.name
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/[\u0000-\u001f\u007f]/g, "")
+        .trim() || "document";
+
     const arrayBuffer = await fileEntry.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     const mimeType = fileEntry.type || "application/octet-stream";
 
-    const gridFsFileId = await saveGridFSBuffer(fileEntry.name, mimeType, buffer, {
+    const gridFsFileId = await saveGridFSBuffer(safeName, mimeType, buffer, {
       ownerId: user.id,
       lineageId,
       version,
     });
 
-    const created = await DocumentModel.create({
-      ownerId: new Types.ObjectId(user.id),
-      lineageId,
-      name: fileEntry.name,
-      mimeType,
-      sizeBytes: fileEntry.size,
-      gridFsFileId,
-      version,
-      pages: 1,
-      tables: 0,
-      status: "processing",
-      ingestStage: 0,
-    });
+    let created;
+    try {
+      created = await DocumentModel.create({
+        ownerId: new Types.ObjectId(user.id),
+        lineageId,
+        name: safeName,
+        mimeType,
+        sizeBytes: fileEntry.size,
+        gridFsFileId,
+        version,
+        pages: 1,
+        tables: 0,
+        status: "processing",
+        ingestStage: 0,
+      });
+    } catch (createErr) {
+      await deleteGridFSFile(gridFsFileId).catch(() => {});
+      throw createErr;
+    }
 
     const docId = String(created._id);
     const url = new URL(req.url);
