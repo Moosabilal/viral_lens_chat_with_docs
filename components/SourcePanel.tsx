@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion";
 import { FileText, Table2, X, Quote } from "lucide-react";
-import type { Citation } from "@/lib/mock";
+import type { Citation } from "@/lib/types";
 
 export default function SourcePanel({ citation, onClose }: { citation: Citation | null; onClose: () => void }) {
   if (!citation) {

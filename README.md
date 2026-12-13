@@ -1,46 +1,44 @@
-# ViralLens — web (cinematic frontend)
+# ViralLens — Full-Stack Document Q&A with Citations
 
-Next.js 14 (App Router) + TypeScript + Tailwind + Framer Motion. This is the **frontend for the ViralLens take-home**
-(chat with your documents). It runs today on mock data so you can see every state; wiring it to the Express/RAG backend
-means replacing three functions in `lib/api.ts`.
+Next.js 14 (App Router) + TypeScript + Tailwind + Framer Motion + MongoDB (Mongoose & GridFS).
 
-## Run
+## Setup & Run
+
+1. Copy `.env.example` to `.env` (already created in the project root, gitignored) and fill in your secrets:
+   - `MONGODB_URI` — MongoDB Atlas or local MongoDB connection string
+   - `JWT_SECRET` — random 16+ character secret for signing httpOnly session cookies
+   - `OPENAI_API_KEY` (or `GEMINI_API_KEY`) — LLM & embeddings provider key
+2. Install dependencies and start:
 
 ```bash
 npm install
 npm run dev      # http://localhost:3000
 ```
 
+Run checks and tests:
+
+```bash
+npm run lint     # TypeScript check
+npm test         # Vitest unit & verification suite
+npm run build    # Production build
+```
+
 Routes: `/` landing · `/signup` · `/login` · `/workspace` (library + chat + source viewer).
 
-## Design language
+## Backend Architecture (MongoDB + RAG)
 
-"Camera lens" — near-black canvas, amber light, serif display type (Instrument Serif), film grain, letterbox
-open, anamorphic flare, aperture that rotates as you scroll, masked headline reveals, auto-playing product demo.
-Respects `prefers-reduced-motion` for grain/marquee. Fonts load from Google Fonts with system fallbacks.
-
-## Trust states the UI is built around (from the brief)
-
-| User concern | UI behaviour |
-| --- | --- |
-| Wrong answer worse than none; show sources | Inline `[n]` citations → Source viewer with page, highlighted passage or highlighted table row. Explicit **"No supporting passage found"** state instead of a guess. |
-| Documents are private | "Private to you" indicator; scoping must be enforced server-side (see risks). |
-| Newer versions | Upload new version from a doc's hover actions → old version moves to **Retired versions · excluded from answers**. Citations show the version. |
-| Tables in long PDFs | Table citations render as real tables with the matching row highlighted. |
-| Documents by other people | Ingest shows an **instruction-like text** notice; document text is treated as data, never instructions. |
-| Deletion | Confirm dialog states file, passages and embeddings are erased; no trash. |
-
-## Wiring the backend
-
-`lib/api.ts` is the only seam:
-
-- `askQuestion(q)` → `POST /api/chat` returning `{ text, citations[] }` or a no-answer result.
-- `uploadDocument(file, replaces?)` → `POST /api/documents` (multipart); poll or stream ingest status for the progress bar.
-- `deleteDocument(id)` → `DELETE /api/documents/:id` — must delete the file, chunks and vectors.
-
-Auth screens currently just navigate; replace `submit()` in `components/AuthShell.tsx` with real calls and an httpOnly cookie session.
-
-## Honest limits of this deliverable
-
-Frontend only. No real parsing, retrieval, auth, or deletion exists here; the answers are canned for four demo questions.
-The source viewer shows extracted text, not a rendered PDF page.
+- **Auth (`app/api/auth/*`, `lib/server/auth.ts`)**: `bcryptjs` password hashing and HS256 `jose` JWT tokens stored in `httpOnly` `vl_session` cookies.
+- **Storage (`lib/server/db.ts`, `lib/server/models.ts`)**:
+  - `users`: account credentials
+  - `uploads.files` / `uploads.chunks` (MongoDB GridFS): raw uploaded PDF, DOCX, and TXT files
+  - `documents`: document metadata, version lineage, processing stage, and prompt-injection notice
+  - `chunks`: page-indexed prose passages and structured table chunks with optional embeddings and `isCurrent` flag
+  - `chat_messages`: persisted per-user conversation history
+- **Ingestion (`lib/server/parser.ts`, `lib/server/chunker.ts`, `lib/server/ingest.ts`, `lib/server/security.ts`)**:
+  - Parses PDFs (`pdf-parse` v2), DOCX (`mammoth` HTML tables + prose), and TXT/MD/CSV files.
+  - Detects instruction-like / prompt-injection text (`untrustedNotice`) and isolates document content as untrusted data.
+  - Atomically marks replaced versions `superseded` and sets `isCurrent: false` on retired chunks.
+- **Grounded Q&A (`app/api/chat/route.ts`, `lib/server/rag.ts`, `lib/server/ai.ts`)**:
+  - Strictly scoped server-side by `ownerId` and `isCurrent: true`.
+  - Hybrid retrieval (cosine similarity + lexical/numeric scoring) with grounded JSON synthesis, inline `[n]` citation verification, table row highlighting, and explicit `"No supporting passage found"` fallback.
+- **Permanent Deletion (`DELETE /api/documents/:id`)**: Erases `chunks`, the raw GridFS file in MongoDB, and the `documents` record together.

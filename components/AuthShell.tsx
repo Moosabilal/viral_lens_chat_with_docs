@@ -7,17 +7,33 @@ import { motion } from "framer-motion";
 import { ArrowRight, Loader2 } from "lucide-react";
 import Aperture from "./Aperture";
 import Logo from "./Logo";
+import { login, signup } from "@/lib/api";
 
 export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isSignup = mode === "signup";
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setLoading(true);
-    // TODO: POST /api/auth/{login|signup}; on success the server sets an httpOnly session cookie.
-    setTimeout(() => router.push("/workspace"), 900);
+    try {
+      if (isSignup) {
+        await signup({ name: name.trim(), email: email.trim(), password });
+      } else {
+        await login({ email: email.trim(), password });
+      }
+      router.push("/workspace");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Authentication failed.");
+      setLoading(false);
+    }
   }
 
   return (
@@ -50,20 +66,50 @@ export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
           <div className="eyebrow mb-4">{isSignup ? "Create your workspace" : "Welcome back"}</div>
           <h1 className="display mb-8 text-5xl text-white">{isSignup ? "Start asking." : "Back to the reel."}</h1>
 
+          {error && (
+            <div className="mb-5 rounded-xl border border-red-400/25 bg-red-500/10 px-4 py-3 text-xs leading-relaxed text-red-200">
+              {error}
+            </div>
+          )}
+
           <div className="space-y-4">
             {isSignup && (
               <label className="block">
                 <span className="mb-1.5 block text-xs text-white/45">Name</span>
-                <input required className="input-lens" placeholder="Ada Lovelace" autoComplete="name" />
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="input-lens"
+                  placeholder="Ada Lovelace"
+                  autoComplete="name"
+                />
               </label>
             )}
             <label className="block">
               <span className="mb-1.5 block text-xs text-white/45">Email</span>
-              <input required type="email" className="input-lens" placeholder="you@company.com" autoComplete="email" />
+              <input
+                required
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="input-lens"
+                placeholder="you@company.com"
+                autoComplete="email"
+              />
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs text-white/45">Password</span>
-              <input required type="password" minLength={8} className="input-lens" placeholder="At least 8 characters" autoComplete={isSignup ? "new-password" : "current-password"} />
+              <input
+                required
+                type="password"
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="input-lens"
+                placeholder="At least 8 characters"
+                autoComplete={isSignup ? "new-password" : "current-password"}
+              />
             </label>
           </div>
 

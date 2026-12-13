@@ -1,8 +1,8 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { FileText, GitBranch, Loader2, ShieldAlert, Trash2, Upload, UploadCloud, Check } from "lucide-react";
-import { INGEST_STAGES, type Doc } from "@/lib/mock";
+import { AlertCircle, FileText, GitBranch, Loader2, ShieldAlert, Trash2, Upload, UploadCloud, Check } from "lucide-react";
+import { INGEST_STAGES, type Doc } from "@/lib/types";
 
 type Props = {
   docs: Doc[];
@@ -40,8 +40,9 @@ export default function Library({ docs, stages, dragging, onPick, onNewVersion, 
       <div className="flex-1 space-y-1.5 overflow-y-auto px-3 pb-4">
         <AnimatePresence initial={false}>
           {active.map((d) => {
-            const stage = stages[d.id] ?? INGEST_STAGES.length - 1;
+            const stage = stages[d.id] ?? d.ingestStage ?? INGEST_STAGES.length - 1;
             const processing = d.status === "processing";
+            const failed = d.status === "failed";
             return (
               <motion.div
                 key={d.id}
@@ -80,7 +81,14 @@ export default function Library({ docs, stages, dragging, onPick, onNewVersion, 
                       </div>
                     )}
 
-                    {!processing && d.untrustedNotice && (
+                    {failed && (
+                      <div className="mt-2 flex gap-1.5 rounded-lg border border-red-400/20 bg-red-400/[0.07] p-2 text-[11px] leading-snug text-red-200/85">
+                        <AlertCircle size={13} className="mt-px shrink-0" />
+                        <span>{d.errorMessage || "Failed to process document."}</span>
+                      </div>
+                    )}
+
+                    {!processing && !failed && d.untrustedNotice && (
                       <div className="mt-2 flex gap-1.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-2 text-[11px] leading-snug text-amber-200/80">
                         <ShieldAlert size={13} className="mt-px shrink-0" />
                         <span>{d.untrustedNotice}</span>
@@ -91,9 +99,11 @@ export default function Library({ docs, stages, dragging, onPick, onNewVersion, 
 
                 {!processing && (
                   <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
-                    <button onClick={() => onNewVersion(d)} title="Upload a new version" className="rounded-md bg-ink-800 p-1.5 text-white/50 hover:text-lens">
-                      <Upload size={13} />
-                    </button>
+                    {!failed && (
+                      <button onClick={() => onNewVersion(d)} title="Upload a new version" className="rounded-md bg-ink-800 p-1.5 text-white/50 hover:text-lens">
+                        <Upload size={13} />
+                      </button>
+                    )}
                     <button onClick={() => onDelete(d)} title="Delete permanently" className="rounded-md bg-ink-800 p-1.5 text-white/50 hover:text-red-400">
                       <Trash2 size={13} />
                     </button>
