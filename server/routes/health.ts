@@ -1,10 +1,10 @@
-import { NextResponse } from "next/server";
-import { connectDB } from "@/lib/server/db";
+import { Router } from "express";
 import { getAiProvider } from "@/lib/server/ai";
+import { connectDB } from "@/lib/server/db";
 
-export const dynamic = "force-dynamic";
+export const healthRouter = Router();
 
-export async function GET() {
+healthRouter.get("/", async (_req, res) => {
   const ai = getAiProvider();
   const hasJwtSecret = Boolean(
     (process.env.JWT_SECRET?.trim() || process.env.SESSION_SECRET?.trim() || "").length >= 16,
@@ -12,7 +12,7 @@ export async function GET() {
 
   try {
     await connectDB();
-    return NextResponse.json({
+    res.json({
       ok: true,
       database: "connected",
       authConfigured: hasJwtSecret,
@@ -20,15 +20,12 @@ export async function GET() {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Database connection failed.";
-    return NextResponse.json(
-      {
-        ok: false,
-        database: "disconnected",
-        authConfigured: hasJwtSecret,
-        aiProvider: ai ? ai.kind : null,
-        error: message,
-      },
-      { status: 503 },
-    );
+    res.status(503).json({
+      ok: false,
+      database: "disconnected",
+      authConfigured: hasJwtSecret,
+      aiProvider: ai ? ai.kind : null,
+      error: message,
+    });
   }
-}
+});

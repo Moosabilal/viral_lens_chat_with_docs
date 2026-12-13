@@ -34,6 +34,25 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesTerm(lowerDoc: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  // Exact token boundary match (works with $, %, decimals, hyphens)
+  const exactRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`);
+  if (exactRe.test(lowerDoc)) return true;
+
+  // Allow prefix inflection matching (e.g., "terminate" -> "terminated") only for >= 5-char alphabetic terms
+  if (term.length >= 5 && /^[a-z]+$/.test(term)) {
+    const stem = term.endsWith("s") && term.length >= 6 ? term.slice(0, -1) : term;
+    const prefixRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(stem)}`);
+    return prefixRe.test(lowerDoc);
+  }
+  return false;
+}
+
 export function computeLexicalScore(query: string, docText: string): number {
   const terms = tokenizeQuery(query);
   if (terms.length === 0) return 0;
@@ -43,7 +62,7 @@ export function computeLexicalScore(query: string, docText: string): number {
   let weightedHits = 0;
 
   for (const term of terms) {
-    if (lower.includes(term)) {
+    if (matchesTerm(lower, term)) {
       hits++;
       // Boost numbers, percentages, and longer domain terms
       const weight = /\d/.test(term) || term.length >= 7 ? 1.5 : 1.0;
@@ -58,7 +77,10 @@ export function computeLexicalScore(query: string, docText: string): number {
   if (terms.length >= 2) {
     let bigramHits = 0;
     for (let i = 0; i < terms.length - 1; i++) {
-      if (lower.includes(`${terms[i]} ${terms[i + 1]}`)) bigramHits++;
+      const bigramRe = new RegExp(
+        `(?:^|[^a-z0-9])${escapeRegExp(terms[i])}\\s+${escapeRegExp(terms[i + 1])}(?:$|[^a-z0-9])`,
+      );
+      if (bigramRe.test(lower)) bigramHits++;
     }
     score += 0.25 * (bigramHits / (terms.length - 1));
   }

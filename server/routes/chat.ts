@@ -1,13 +1,10 @@
-import { NextResponse } from "next/server";
+import { Router } from "express";
 import { Types } from "mongoose";
 import { z } from "zod";
-import { requireUser } from "@/lib/server/auth";
+import { requireAuthMiddleware } from "@/lib/server/auth";
 import { connectDB } from "@/lib/server/db";
 import { ChatMessageModel, toChatDTO } from "@/lib/server/models";
 import { answerQuestionForUser } from "@/lib/server/rag";
-import { handleApiError } from "@/lib/server/http";
-
-export const dynamic = "force-dynamic";
 
 const ChatSchema = z.object({
   question: z
@@ -17,9 +14,13 @@ const ChatSchema = z.object({
     .max(4000, "Question is too long."),
 });
 
-export async function GET() {
+export const chatRouter = Router();
+
+chatRouter.use(requireAuthMiddleware);
+
+chatRouter.get("/", async (req, res, next) => {
   try {
-    const user = await requireUser();
+    const user = req.user!;
     await connectDB();
 
     const messages = await ChatMessageModel.find({ ownerId: user.id })
@@ -27,19 +28,18 @@ export async function GET() {
       .limit(100)
       .exec();
 
-    return NextResponse.json({
+    res.json({
       messages: messages.map(toChatDTO),
     });
   } catch (err) {
-    return handleApiError(err);
+    next(err);
   }
-}
+});
 
-export async function POST(req: Request) {
+chatRouter.post("/", async (req, res, next) => {
   try {
-    const user = await requireUser();
-    const body = await req.json().catch(() => null);
-    const { question } = ChatSchema.parse(body);
+    const user = req.user!;
+    const { question } = ChatSchema.parse(req.body ?? {});
 
     const answer = await answerQuestionForUser(user.id, question);
 
@@ -56,23 +56,23 @@ export async function POST(req: Request) {
       answer,
     });
 
-    return NextResponse.json({
+    res.json({
       answer,
       userMessage: toChatDTO(userMessage),
       assistantMessage: toChatDTO(assistantMessage),
     });
   } catch (err) {
-    return handleApiError(err);
+    next(err);
   }
-}
+});
 
-export async function DELETE() {
+chatRouter.delete("/", async (req, res, next) => {
   try {
-    const user = await requireUser();
+    const user = req.user!;
     await connectDB();
     await ChatMessageModel.deleteMany({ ownerId: user.id });
-    return NextResponse.json({ ok: true });
+    res.json({ ok: true });
   } catch (err) {
-    return handleApiError(err);
+    next(err);
   }
-}
+});

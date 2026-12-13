@@ -72,8 +72,13 @@ describe("RAG scoring and grounded verification", () => {
       "What is the termination notice period?",
       "The cafeteria serves lunch between noon and two.",
     );
+    const substringFalsePositive = computeLexicalScore(
+      "What is the CEO favourite ice cream?",
+      "Updated termination notice is 60 days.",
+    );
     expect(relevant).toBeGreaterThan(irrelevant);
     expect(irrelevant).toBe(0);
+    expect(substringFalsePositive).toBe(0);
 
     expect(cosineSimilarity([1, 0], [1, 0])).toBeCloseTo(1);
     expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0);

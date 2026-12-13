@@ -1,4 +1,4 @@
-import { cookies, headers } from "next/headers";
+import type { NextFunction, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { connectDB } from "./db";
@@ -6,18 +6,28 @@ import { UserModel } from "./models";
 import { AuthError, ConfigError } from "./errors";
 import type { UserPublic } from "@/lib/types";
 
+declare global {
+  namespace Express {
+    interface Request {
+      user?: UserPublic;
+    }
+  }
+}
+
 export const SESSION_COOKIE_NAME = "vl_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
-function shouldUseSecureCookie(): boolean {
+export function shouldUseSecureCookie(req?: Request): boolean {
   if (process.env.COOKIE_SECURE === "true") return true;
   if (process.env.COOKIE_SECURE === "false") return false;
-  try {
-    const h = headers();
-    const proto = h.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-    if (proto) return proto === "https";
-  } catch {
-    // Outside request context (e.g., unit tests)
+  if (req) {
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    const firstProto = (Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto)
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    if (firstProto) return firstProto === "https";
+    if (req.secure) return true;
   }
   return false;
 }
@@ -68,28 +78,52 @@ export async function verifySessionToken(token: string): Promise<UserPublic | nu
   }
 }
 
-export function setSessionCookie(token: string) {
-  cookies().set(SESSION_COOKIE_NAME, token, {
+export function setSessionCookie(res: Response, token: string, req?: Request): void {
+  res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: shouldUseSecureCookie(),
-    maxAge: SESSION_TTL_SECONDS,
+    secure: shouldUseSecureCookie(req),
+    maxAge: SESSION_TTL_SECONDS * 1000,
   });
 }
 
-export function clearSessionCookie() {
-  cookies().set(SESSION_COOKIE_NAME, "", {
+export function clearSessionCookie(res: Response, req?: Request): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: shouldUseSecureCookie(),
-    maxAge: 0,
+    secure: shouldUseSecureCookie(req),
   });
 }
 
-export async function getSessionUser(): Promise<UserPublic | null> {
-  const token = cookies().get(SESSION_COOKIE_NAME)?.value;
+function extractSessionToken(req: Request): string | null {
+  const fromCookieParser = req.cookies?.[SESSION_COOKIE_NAME];
+  if (typeof fromCookieParser === "string" && fromCookieParser.length > 0) {
+    return fromCookieParser;
+  }
+
+  const rawHeader = req.headers.cookie;
+  if (!rawHeader) return null;
+
+  for (const part of rawHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      const val = part.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    }
+  }
+  return null;
+}
+
+export async function getSessionUser(req: Request): Promise<UserPublic | null> {
+  const token = extractSessionToken(req);
   if (!token) return null;
 
   const parsed = await verifySessionToken(token);
@@ -106,10 +140,23 @@ export async function getSessionUser(): Promise<UserPublic | null> {
   };
 }
 
-export async function requireUser(): Promise<UserPublic> {
-  const user = await getSessionUser();
+export async function requireUser(req: Request): Promise<UserPublic> {
+  const user = await getSessionUser(req);
   if (!user) {
     throw new AuthError("Please log in to continue.");
   }
   return user;
+}
+
+export async function requireAuthMiddleware(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    req.user = await requireUser(req);
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
