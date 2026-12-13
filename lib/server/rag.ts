@@ -210,7 +210,16 @@ function parseLlmJson(raw: string): LlmSynthesisResult {
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  return JSON.parse(cleaned) as LlmSynthesisResult;
+  try {
+    return JSON.parse(cleaned) as LlmSynthesisResult;
+  } catch {
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as LlmSynthesisResult;
+    }
+    throw new Error("Invalid JSON from LLM");
+  }
 }
 
 export async function answerQuestionForUser(

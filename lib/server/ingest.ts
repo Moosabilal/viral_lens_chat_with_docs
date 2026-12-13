@@ -103,17 +103,15 @@ export async function processDocumentIngestion(params: {
       return;
     }
 
-    // Check whether a newer version in the same lineage already became ready
-    const newerReadyExists = replacesId
-      ? await DocumentModel.exists({
-          ownerId,
-          lineageId: doc.lineageId,
-          version: { $gt: doc.version },
-          status: "ready",
-        })
-      : null;
+    // Check whether a newer version in the same lineage already completed (handles out-of-order v1/v2 races)
+    const newerCompletedExists = await DocumentModel.exists({
+      ownerId,
+      lineageId: doc.lineageId,
+      version: { $gt: doc.version },
+      status: { $in: ["ready", "superseded"] },
+    });
 
-    const shouldBeCurrent = !newerReadyExists;
+    const shouldBeCurrent = !newerCompletedExists;
 
     // Insert chunks (only after all stages succeed)
     const chunkDocs = builtChunks.map((c, idx) => ({

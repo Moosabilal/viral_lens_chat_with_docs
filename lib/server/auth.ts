@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
+import { Types } from "mongoose";
 import { connectDB } from "./db";
 import { UserModel } from "./models";
 import { AuthError, ConfigError } from "./errors";
@@ -127,7 +128,7 @@ export async function getSessionUser(req: Request): Promise<UserPublic | null> {
   if (!token) return null;
 
   const parsed = await verifySessionToken(token);
-  if (!parsed) return null;
+  if (!parsed || !Types.ObjectId.isValid(parsed.id)) return null;
 
   await connectDB();
   const userDoc = await UserModel.findById(parsed.id).select("_id name email").lean();

@@ -24,9 +24,11 @@ chatRouter.get("/", async (req, res, next) => {
     await connectDB();
 
     const messages = await ChatMessageModel.find({ ownerId: user.id })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(100)
       .exec();
+
+    messages.reverse();
 
     res.json({
       messages: messages.map(toChatDTO),

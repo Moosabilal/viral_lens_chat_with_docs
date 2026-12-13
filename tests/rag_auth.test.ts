@@ -297,4 +297,108 @@ describe("RAG scoring and grounded verification", () => {
       expect(answer.closest?.page).toBe(2);
     }
   });
+
+  it("extracts JSON even when LLM adds leading/trailing prose", async () => {
+    vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
+    const ownerId = new Types.ObjectId();
+    const docId = new Types.ObjectId();
+
+    vi.spyOn(DocumentModel, "find").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([{ _id: docId }]),
+      }),
+    } as never);
+    vi.spyOn(ChunkModel, "find").mockReturnValue({
+      lean: vi.fn().mockResolvedValue([
+        {
+          _id: new Types.ObjectId(),
+          ownerId,
+          documentId: docId,
+          docName: "SLA.txt",
+          version: 1,
+          isCurrent: true,
+          page: 1,
+          chunkIndex: 0,
+          kind: "text",
+          passage: "P1 incidents have a 15 minute response SLA.",
+          searchableText: "P1 incidents have a 15 minute response SLA.",
+          flaggedInstruction: false,
+        },
+      ]),
+    } as never);
+
+    vi.spyOn(aiMod, "generateGroundedJson").mockResolvedValue(
+      'Here is the verified response:\n{"supported": true, "answer": "P1 SLA is **15 minutes** [1].", "usedCitations": [{"chunkIndex": 1}]}',
+    );
+
+    const answer = await answerQuestionForUser(ownerId.toHexString(), "What is the P1 SLA?");
+    expect(answer.kind).toBe("grounded");
+    if (answer.kind === "grounded") {
+      expect(answer.text).toContain("15 minutes");
+      expect(answer.citations).toHaveLength(1);
+    }
+  });
+});
+
+describe("ingestion version race protection", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("marks out-of-order v1 (without replacesId) as superseded when v2 already completed", async () => {
+    const ingestMod = await import("@/lib/server/ingest");
+    const dbConnectSpy = vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
+    const ownerId = new Types.ObjectId();
+    const v1DocId = new Types.ObjectId();
+    const gridFsId = new Types.ObjectId();
+
+    vi.spyOn(DocumentModel, "findOne").mockResolvedValue({
+      _id: v1DocId,
+      ownerId,
+      lineageId: "lin-race",
+      name: "Policy.txt",
+      mimeType: "text/plain",
+      version: 1,
+      gridFsFileId: gridFsId,
+    } as never);
+
+    const bucketMock = {
+      openDownloadStream: vi.fn().mockImplementation(async function* () {
+        yield Buffer.from("Old policy v1 requires 30 days notice.", "utf8");
+      }),
+    };
+    vi.spyOn(dbMod, "getGridFSBucket").mockResolvedValue(bucketMock as never);
+    vi.spyOn(aiMod, "generateEmbeddings").mockResolvedValue(null);
+
+    const docUpdateSpy = vi.spyOn(DocumentModel, "updateOne").mockResolvedValue({ matchedCount: 1 } as never);
+    vi.spyOn(DocumentModel, "exists")
+      .mockResolvedValueOnce({ _id: v1DocId } as never) // stillExistsBeforeInsert
+      .mockResolvedValueOnce({ _id: new Types.ObjectId() } as never) // newerCompletedExists (v2 ready!)
+      .mockResolvedValueOnce({ _id: v1DocId } as never); // stillExistsAfterInsert
+
+    const insertSpy = vi.spyOn(ChunkModel, "insertMany").mockResolvedValue([] as never);
+
+    await ingestMod.processDocumentIngestion({
+      documentId: v1DocId.toHexString(),
+      ownerId: ownerId.toHexString(),
+      replacesId: undefined,
+    });
+
+    expect(dbConnectSpy).toHaveBeenCalled();
+    expect(insertSpy).toHaveBeenCalledWith([
+      expect.objectContaining({
+        version: 1,
+        isCurrent: false,
+      }),
+    ]);
+    expect(docUpdateSpy).toHaveBeenLastCalledWith(
+      { _id: v1DocId, ownerId: ownerId.toHexString() },
+      {
+        $set: expect.objectContaining({
+          status: "superseded",
+          ingestStage: 3,
+        }),
+      },
+    );
+  });
 });

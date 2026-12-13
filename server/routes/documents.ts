@@ -17,9 +17,23 @@ const ALLOWED_EXT = /\.(pdf|docx|txt|md|csv)$/i;
 
 const upload = multer({
   storage: multer.memoryStorage(),
+  defParamCharset: "utf8",
   limits: {
     fileSize: MAX_FILE_BYTES,
     files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_EXT.test(file.originalname)) {
+      cb(
+        new AppError(
+          `Unsupported file type "${file.originalname}". Please upload PDF, DOCX, or TXT.`,
+          400,
+          "UNSUPPORTED_FILE_TYPE",
+        ),
+      );
+      return;
+    }
+    cb(null, true);
   },
 });
 

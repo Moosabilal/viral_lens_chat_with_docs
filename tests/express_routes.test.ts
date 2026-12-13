@@ -420,5 +420,85 @@ describe("Express HTTP API routes", () => {
     });
     expect(delChat.status).toBe(200);
     expect(delSpy).toHaveBeenCalledWith({ ownerId: user.id });
+
+    // GET /api/chat fetches newest 100 descending and reverses to chronological order
+    const msg1 = { _id: new Types.ObjectId(), role: "user", text: "First?", createdAt: new Date(1000) };
+    const msg2 = { _id: new Types.ObjectId(), role: "assistant", text: "Second.", createdAt: new Date(2000) };
+    const sortSpy = vi.fn().mockReturnValue({
+      limit: vi.fn().mockReturnValue({
+        exec: vi.fn().mockResolvedValue([msg2, msg1]),
+      }),
+    });
+    vi.spyOn(ChatMessageModel, "find").mockReturnValueOnce({ sort: sortSpy } as never);
+    const getChat = await fetch(`${baseUrl}/api/chat`, {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(getChat.status).toBe(200);
+    expect(sortSpy).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
+    const getChatJson = (await getChat.json()) as { messages: Array<{ text: string }> };
+    expect(getChatJson.messages.map((m) => m.text)).toEqual(["First?", "Second."]);
+  });
+
+  it("rejects non-ObjectId JWT subjects with 401 and preserves UTF-8 multipart filenames", async () => {
+    vi.spyOn(dbMod, "connectDB").mockResolvedValue({} as never);
+
+    // Non-ObjectId sub in valid JWT must return 401 rather than 500 CastError
+    const badSubToken = await signSessionToken({
+      id: "not-an-object-id",
+      name: "Bad",
+      email: "bad@example.com",
+    });
+    const findByIdSpy = vi.spyOn(UserModel, "findById");
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Cookie: `vl_session=${badSubToken}` },
+    });
+    expect(meRes.status).toBe(401);
+    expect(findByIdSpy).not.toHaveBeenCalled();
+
+    // UTF-8 non-ASCII filename preserved
+    const userId = new Types.ObjectId();
+    const token = await signSessionToken({
+      id: userId.toHexString(),
+      name: "Ada",
+      email: "ada@example.com",
+    });
+    vi.spyOn(UserModel, "findById").mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ _id: userId, name: "Ada", email: "ada@example.com" }),
+      }),
+    } as never);
+
+    const docId = new Types.ObjectId();
+    const gridFsId = new Types.ObjectId();
+    const saveSpy = vi.spyOn(ingestMod, "saveGridFSBuffer").mockResolvedValue(gridFsId);
+    vi.spyOn(ingestMod, "processDocumentIngestion").mockResolvedValue();
+    vi.spyOn(DocumentModel, "create").mockResolvedValue({
+      _id: docId,
+      ownerId: userId,
+      lineageId: "lin-utf8",
+      name: "résumé_2026.txt",
+      version: 1,
+      pages: 1,
+      tables: 0,
+      status: "processing",
+      ingestStage: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+
+    const utf8Form = new FormData();
+    utf8Form.append("file", new Blob(["UTF-8 body content."], { type: "text/plain" }), "résumé_2026.txt");
+    const uploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: "POST",
+      headers: { Cookie: `vl_session=${token}` },
+      body: utf8Form,
+    });
+    expect(uploadRes.status).toBe(202);
+    expect(saveSpy).toHaveBeenCalledWith(
+      "résumé_2026.txt",
+      expect.any(String),
+      expect.any(Buffer),
+      expect.any(Object),
+    );
   });
 });
