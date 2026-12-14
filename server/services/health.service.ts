@@ -1,4 +1,5 @@
 import { getAiProvider } from "@/lib/server/ai";
+import { loadEnvFiles } from "@/lib/server/env";
 import {
   healthRepository,
   type IHealthRepository,
@@ -19,6 +20,9 @@ export class HealthService {
   constructor(private readonly repository: IHealthRepository = healthRepository) {}
 
   async getStatus(): Promise<HealthCheckResult> {
+    if (!process.env.JWT_SECRET?.trim() && !process.env.SESSION_SECRET?.trim()) {
+      loadEnvFiles();
+    }
     const ai = getAiProvider();
     const hasJwtSecret = Boolean(
       (process.env.JWT_SECRET?.trim() || process.env.SESSION_SECRET?.trim() || "").length >= 16,
