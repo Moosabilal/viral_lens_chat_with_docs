@@ -74,20 +74,24 @@ function AssistantMessage({
         <Sparkles size={13} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="text-[15px] leading-[1.75] text-white/85">
+        <div className="break-words text-[15px] leading-[1.75] text-white/85">
           <RichText text={words.slice(0, count).join(" ")} citations={citations} onCite={onCite} />
           {!done && <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse bg-lens" />}
         </div>
 
         {done && (
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, ease }} className="mt-4">
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, ease }} className="mt-4 min-w-0">
             {noAnswer ? (
               <>
                 <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-400/25 bg-amber-400/[0.07] px-3 py-1 text-[11px] text-amber-200/90">
                   <SearchX size={12} /> No supporting passage found
                 </div>
                 {citations[0] && (
-                  <button onClick={() => onCite(citations[0])} className="block w-full rounded-xl border border-dashed border-white/10 p-3 text-left transition-colors hover:border-white/25">
+                  <button
+                    onClick={() => onCite(citations[0])}
+                    title={citations[0].docName}
+                    className="block w-full min-w-0 overflow-hidden rounded-xl border border-dashed border-white/10 p-3 text-left transition-colors hover:border-white/25"
+                  >
                     <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/30">Closest passage · not an answer</div>
                     <div className="mt-1 truncate text-xs text-white/50">{citations[0].docName} · p. {citations[0].page}</div>
                   </button>
@@ -98,19 +102,21 @@ function AssistantMessage({
                 <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/[0.06] px-3 py-1 text-[11px] text-emerald-300/90">
                   <ShieldCheck size={12} /> Grounded in {citations.length} source{citations.length === 1 ? "" : "s"}
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {citations.map((c, i) => (
                     <motion.button
                       key={c.n}
                       initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.1, ease }}
                       onClick={() => onCite(c)}
-                      className="group flex items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-left transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.05]"
+                      title={c.docName}
+                      className="group flex w-full min-w-0 items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-left transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.05]"
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-lens/15 font-mono text-[11px] text-lens">{c.n}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-xs text-white/80">{c.docName}</span>
                         <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-white/35">
-                          {c.kind === "table" ? <Table2 size={10} /> : <FileText size={10} />} p. {c.page} · v{c.version}
+                          {c.kind === "table" ? <Table2 size={10} className="shrink-0" /> : <FileText size={10} className="shrink-0" />}
+                          <span className="truncate">p. {c.page} · v{c.version}</span>
                         </span>
                       </span>
                     </motion.button>
@@ -375,7 +381,7 @@ export default function Workspace() {
 
   if (loadingWorkspace) {
     return (
-      <div className="flex h-screen items-center justify-center bg-ink-950 text-white/60">
+      <div className="flex h-[100dvh] items-center justify-center bg-ink-950 text-white/60">
         <div className="flex items-center gap-3 font-mono text-xs uppercase tracking-[0.2em]">
           <Loader2 size={15} className="animate-spin text-lens" />
           Opening your workspace
@@ -386,7 +392,7 @@ export default function Workspace() {
 
   return (
     <div
-      className="relative flex h-screen flex-col overflow-hidden"
+      className="relative flex h-[100dvh] flex-col overflow-hidden"
       onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
       onDrop={(e) => { e.preventDefault(); setDragging(false); replaceTarget.current = null; if (e.dataTransfer.files.length) void ingest(e.dataTransfer.files); }}
@@ -400,22 +406,22 @@ export default function Workspace() {
       <div className="pointer-events-none absolute -top-40 left-1/2 h-[480px] w-[760px] -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(255,170,70,0.10),transparent_70%)]" />
 
       {/* top bar */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-4 md:px-6">
-        <div className="flex items-center gap-3">
-          <button className="rounded-lg p-1.5 text-white/60 hover:bg-white/5 md:hidden" onClick={() => setLibOpen(true)} aria-label="Open library"><Menu size={18} /></button>
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-4 md:px-6">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <button className="shrink-0 rounded-lg p-1.5 text-white/60 hover:bg-white/5 md:hidden" onClick={() => setLibOpen(true)} aria-label="Open library"><Menu size={18} /></button>
           <Logo href="/" />
         </div>
-        <div className="flex items-center gap-3 text-xs text-white/40">
+        <div className="flex shrink-0 items-center gap-2 text-xs text-white/40 sm:gap-3">
           <span className="hidden items-center gap-1.5 sm:flex">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             {user ? `Private to ${user.name}` : "Private to you"}
           </span>
           {msgs.length > 0 && (
-            <button onClick={handleClearChat} title="Clear conversation" className="flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 transition-colors hover:border-white/25 hover:text-white">
+            <button onClick={handleClearChat} title="Clear conversation" className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 px-2.5 py-1.5 transition-colors hover:border-white/25 hover:text-white sm:px-3">
               <RotateCcw size={12} /> Clear
             </button>
           )}
-          <button onClick={handleLogout} className="flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 transition-colors hover:border-white/25 hover:text-white">
+          <button onClick={handleLogout} className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 px-2.5 py-1.5 transition-colors hover:border-white/25 hover:text-white sm:px-3">
             <LogOut size={12} /> Log out
           </button>
         </div>
@@ -456,15 +462,15 @@ export default function Workspace() {
                       : "Ask anything about your documents. You'll get the answer, the page it came from, or an honest \"not found\"."}
                   </p>
                   {dynamicSuggestions.length > 0 && (
-                    <div className="mx-auto mt-10 grid max-w-xl gap-2.5 text-left">
+                    <div className="mx-auto mt-10 grid max-w-xl grid-cols-1 gap-2.5 text-left">
                       {dynamicSuggestions.map((s, i) => (
                         <motion.button
                           key={s}
                           initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 + i * 0.08, ease }}
                           onClick={() => void send(s)}
-                          className="group flex items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-sm text-white/65 transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.04] hover:text-white"
+                          className="group flex w-full min-w-0 items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-sm text-white/65 transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.04] hover:text-white"
                         >
-                          <span className="truncate">{s}</span>
+                          <span className="min-w-0 truncate">{s}</span>
                           <ArrowUp size={14} className="shrink-0 rotate-45 text-white/25 transition-all group-hover:text-lens" />
                         </motion.button>
                       ))}
@@ -476,7 +482,7 @@ export default function Workspace() {
                   {msgs.map((m) =>
                     m.role === "user" ? (
                       <motion.div key={m.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease }} className="flex justify-end">
-                        <div className="max-w-[85%] rounded-2xl rounded-br-md border border-white/10 bg-white/[0.06] px-4 py-3 text-[15px] text-white">{m.text}</div>
+                        <div className="max-w-[85%] break-words rounded-2xl rounded-br-md border border-white/10 bg-white/[0.06] px-4 py-3 text-[15px] text-white">{m.text}</div>
                       </motion.div>
                     ) : (
                       <AssistantMessage key={m.id} msg={m} active={streamingId === m.id} onCite={setCitation} onDone={onStreamDone} />
