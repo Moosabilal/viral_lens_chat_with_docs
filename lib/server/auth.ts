@@ -1,9 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
-import { Types } from "mongoose";
-import { connectDB } from "./db";
-import { UserModel } from "./models";
 import { AuthError, ConfigError } from "./errors";
 import type { UserPublic } from "@/lib/types";
 
@@ -98,7 +95,7 @@ export function clearSessionCookie(res: Response, req?: Request): void {
   });
 }
 
-function extractSessionToken(req: Request): string | null {
+export function extractSessionToken(req: Request): string | null {
   const fromCookieParser = req.cookies?.[SESSION_COOKIE_NAME];
   if (typeof fromCookieParser === "string" && fromCookieParser.length > 0) {
     return fromCookieParser;
@@ -127,18 +124,8 @@ export async function getSessionUser(req: Request): Promise<UserPublic | null> {
   const token = extractSessionToken(req);
   if (!token) return null;
 
-  const parsed = await verifySessionToken(token);
-  if (!parsed || !Types.ObjectId.isValid(parsed.id)) return null;
-
-  await connectDB();
-  const userDoc = await UserModel.findById(parsed.id).select("_id name email").lean();
-  if (!userDoc) return null;
-
-  return {
-    id: String(userDoc._id),
-    name: userDoc.name,
-    email: userDoc.email,
-  };
+  const { authService } = await import("@/server/services/auth.service");
+  return authService.authenticateToken(token);
 }
 
 export async function requireUser(req: Request): Promise<UserPublic> {
