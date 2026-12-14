@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
+import { loadEnvFiles } from "./env";
 import { AuthError, ConfigError } from "./errors";
 import type { UserPublic } from "@/lib/types";
 
@@ -31,6 +32,9 @@ export function shouldUseSecureCookie(req?: Request): boolean {
 }
 
 function getJwtSecretBytes(): Uint8Array {
+  if (!process.env.JWT_SECRET?.trim() && !process.env.SESSION_SECRET?.trim()) {
+    loadEnvFiles();
+  }
   const raw = process.env.JWT_SECRET?.trim() || process.env.SESSION_SECRET?.trim();
   if (!raw || raw.length < 16) {
     throw new ConfigError(

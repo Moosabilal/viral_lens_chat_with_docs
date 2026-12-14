@@ -1,3 +1,4 @@
+import { loadEnvFiles } from "./env";
 import { AppError, ConfigError } from "./errors";
 
 type ProviderConfig =
@@ -16,6 +17,13 @@ type ProviderConfig =
     };
 
 export function getAiProvider(): ProviderConfig | null {
+  if (
+    !process.env.OPENAI_API_KEY?.trim() &&
+    !process.env.GEMINI_API_KEY?.trim() &&
+    !process.env.GOOGLE_API_KEY?.trim()
+  ) {
+    loadEnvFiles();
+  }
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
   if (openaiKey) {
     return {
@@ -32,8 +40,8 @@ export function getAiProvider(): ProviderConfig | null {
     return {
       kind: "gemini",
       apiKey: geminiKey,
-      chatModel: process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-2.0-flash",
-      embeddingModel: process.env.GEMINI_EMBEDDING_MODEL?.trim() || "text-embedding-004",
+      chatModel: process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-2.5-flash",
+      embeddingModel: process.env.GEMINI_EMBEDDING_MODEL?.trim() || "gemini-embedding-001",
     };
   }
 
@@ -194,9 +202,16 @@ export async function generateGroundedJson(
   }
 
   const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+    }>;
   };
-  const content = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const content = parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
   if (!content) {
     throw new AppError("Gemini returned an empty response.", 502, "LLM_ERROR");
   }

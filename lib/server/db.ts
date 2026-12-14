@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { loadEnvFiles } from "./env";
 import { ConfigError } from "./errors";
 
 type MongooseCache = {
@@ -18,6 +19,9 @@ const cache: MongooseCache = globalThis.__mongooseCache ?? {
 globalThis.__mongooseCache = cache;
 
 export async function connectDB(): Promise<typeof mongoose> {
+  if (!process.env.MONGODB_URI?.trim()) {
+    loadEnvFiles();
+  }
   const uri = process.env.MONGODB_URI?.trim();
   if (!uri) {
     throw new ConfigError(
