@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion";
 import { FileText, Table2, X, Quote } from "lucide-react";
-import type { Citation } from "@/lib/mock";
+import type { Citation } from "@/lib/types";
 
 export default function SourcePanel({ citation, onClose }: { citation: Citation | null; onClose: () => void }) {
   if (!citation) {
@@ -68,8 +68,8 @@ export default function SourcePanel({ citation, onClose }: { citation: Citation 
                 <table className="w-full text-left font-mono text-[11px]">
                   <thead>
                     <tr className="text-white/35">
-                      {citation.table.head.map((h) => (
-                        <th key={h} className="px-3 py-2.5 font-normal leading-tight">{h}</th>
+                      {citation.table.head.map((h, i) => (
+                        <th key={`${i}-${h}`} className="px-3 py-2.5 font-normal leading-tight">{h}</th>
                       ))}
                     </tr>
                   </thead>

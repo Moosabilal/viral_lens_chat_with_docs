@@ -1,16 +1,27 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowUp, FileText, LogOut, Menu, ShieldCheck, SearchX, Sparkles, Table2, Trash2, X } from "lucide-react";
+import { ArrowUp, FileText, Loader2, LogOut, Menu, RotateCcw, ShieldCheck, SearchX, Sparkles, Table2, Trash2, X } from "lucide-react";
 import Logo from "@/components/Logo";
 import Library from "@/components/Library";
 import SourcePanel from "@/components/SourcePanel";
-import { askQuestion, deleteDocument, uploadDocument } from "@/lib/api";
-import { INGEST_STAGES, INITIAL_DOCS, SUGGESTIONS, type Answer, type Citation, type Doc } from "@/lib/mock";
+import {
+  ApiError,
+  askQuestion,
+  clearMessages,
+  deleteDocument,
+  getDocument,
+  getMe,
+  listDocuments,
+  listMessages,
+  logout,
+  uploadDocument,
+} from "@/lib/api";
+import type { Answer, ChatMessage, Citation, Doc, UserPublic } from "@/lib/types";
 
-type Msg = { id: string; role: "user" | "assistant"; text: string; answer?: Answer };
+type Msg = ChatMessage;
 
 const ease = [0.16, 1, 0.3, 1] as const;
 
@@ -51,7 +62,7 @@ function AssistantMessage({
   useEffect(() => {
     if (!active) return;
     if (count >= words.length) { onDone(); return; }
-    const t = setTimeout(() => setCount((c) => c + 1), 28);
+    const t = setTimeout(() => setCount((c) => c + 1), 24);
     return () => clearTimeout(t);
   }, [count, active, words.length, onDone]);
 
@@ -115,7 +126,10 @@ function AssistantMessage({
 }
 
 export default function Workspace() {
-  const [docs, setDocs] = useState<Doc[]>(INITIAL_DOCS);
+  const router = useRouter();
+  const [user, setUser] = useState<UserPublic | null>(null);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(true);
+  const [docs, setDocs] = useState<Doc[]>([]);
   const [stages, setStages] = useState<Record<string, number>>({});
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
@@ -131,47 +145,187 @@ export default function Workspace() {
   const fileRef = useRef<HTMLInputElement>(null);
   const replaceTarget = useRef<Doc | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const pollingIds = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
 
-  const say = useCallback((m: string) => {
-    setToast(m);
-    setTimeout(() => setToast((t) => (t === m ? null : t)), 4200);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, busy]);
+  const say = useCallback((m: string) => {
+    if (!mountedRef.current) return;
+    setToast(m);
+    setTimeout(() => {
+      if (mountedRef.current) setToast((t) => (t === m ? null : t));
+    }, 4500);
+  }, []);
+
+  const pollIngestion = useCallback(
+    async (docId: string, replacedDoc?: Doc) => {
+      if (pollingIds.current.has(docId)) return;
+      pollingIds.current.add(docId);
+
+      let transientErrors = 0;
+      try {
+        for (let attempt = 0; attempt < 180; attempt++) {
+          await new Promise((r) => setTimeout(r, 650));
+          if (!mountedRef.current) break;
+
+          let latest: Doc;
+          try {
+            latest = await getDocument(docId);
+            transientErrors = 0;
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              if (mountedRef.current) router.replace("/login");
+              return;
+            }
+            if (err instanceof ApiError && err.status === 404) {
+              break;
+            }
+            transientErrors++;
+            if (transientErrors >= 3) throw err;
+            continue;
+          }
+
+          if (!mountedRef.current) break;
+          setStages((s) => ({ ...s, [docId]: latest.ingestStage ?? 0 }));
+          setDocs((prev) => prev.map((d) => (d.id === docId ? latest : d)));
+
+          if (latest.status === "ready") {
+            const refreshed = await listDocuments();
+            if (!mountedRef.current) break;
+            setDocs(refreshed);
+            say(
+              replacedDoc
+                ? `${latest.name} is now v${latest.version}. v${replacedDoc.version} is retired and no longer used in answers.`
+                : `${latest.name} is ready to ask about.`,
+            );
+            break;
+          }
+
+          if (latest.status === "superseded") {
+            const refreshed = await listDocuments();
+            if (mountedRef.current) setDocs(refreshed);
+            break;
+          }
+
+          if (latest.status === "failed") {
+            say(latest.errorMessage || `Failed to process ${latest.name}.`);
+            break;
+          }
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        say(err instanceof Error ? err.message : "Lost connection while checking document status.");
+      } finally {
+        pollingIds.current.delete(docId);
+      }
+    },
+    [router, say],
+  );
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [me, initialDocs, initialMsgs] = await Promise.all([
+          getMe(),
+          listDocuments(),
+          listMessages(),
+        ]);
+        if (!active) return;
+        setUser(me);
+        setDocs(initialDocs);
+        setMsgs(initialMsgs);
+        setLoadingWorkspace(false);
+
+        for (const d of initialDocs) {
+          if (d.status === "processing") {
+            void pollIngestion(d.id);
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        setLoadingWorkspace(false);
+        say(err instanceof Error ? err.message : "Failed to load workspace.");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [pollIngestion, router, say]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [msgs, busy]);
+
+  const readyDocs = useMemo(() => docs.filter((d) => d.status === "ready"), [docs]);
+
+  const dynamicSuggestions = useMemo(() => {
+    if (readyDocs.length === 0) return [];
+    const items: string[] = [];
+    for (const d of readyDocs.slice(0, 3)) {
+      items.push(`Summarize the key points and obligations in ${d.name}`);
+    }
+    if (readyDocs.some((d) => d.tables > 0)) {
+      const tableDoc = readyDocs.find((d) => d.tables > 0)!;
+      items.push(`What numbers or figures are shown in the tables of ${tableDoc.name}?`);
+    }
+    return items.slice(0, 4);
+  }, [readyDocs]);
 
   /* ---------- upload / versions ---------- */
   async function ingest(files: FileList | File[]) {
+    const target = replaceTarget.current;
+    replaceTarget.current = null;
+
     for (const file of Array.from(files)) {
-      const target = replaceTarget.current;
-      const doc = await uploadDocument(file, target ?? undefined);
-      setDocs((prev) => [doc, ...prev]);
-      setStages((s) => ({ ...s, [doc.id]: 0 }));
-      for (let i = 1; i < INGEST_STAGES.length; i++) {
-        await new Promise((r) => setTimeout(r, 900));
-        setStages((s) => ({ ...s, [doc.id]: i }));
+      try {
+        const doc = await uploadDocument(file, target ?? undefined);
+        setDocs((prev) => [doc, ...prev]);
+        setStages((s) => ({ ...s, [doc.id]: doc.ingestStage ?? 0 }));
+        void pollIngestion(doc.id, target ?? undefined);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        say(err instanceof Error ? err.message : `Could not upload ${file.name}.`);
       }
-      setDocs((prev) =>
-        prev.map((d) => {
-          if (d.id === doc.id) return { ...d, status: "ready" };
-          if (target && d.id === target.id) return { ...d, status: "superseded" };
-          return d;
-        }),
-      );
-      say(target ? `${doc.name} is now v${doc.version}. v${target.version} is retired and no longer used in answers.` : `${doc.name} is ready to ask about.`);
-      replaceTarget.current = null;
     }
   }
 
   async function confirmDelete() {
     if (!toDelete) return;
     setDeleting(true);
-    await deleteDocument(toDelete.id);
-    const gone = toDelete;
-    setDocs((p) => p.filter((d) => d.id !== gone.id));
-    setToDelete(null);
-    setDeleting(false);
-    if (citation?.docId === gone.id) setCitation(null);
-    say(`${gone.name} was permanently deleted: file, text and embeddings.`);
+    try {
+      const gone = toDelete;
+      await deleteDocument(gone.id);
+      setDocs((p) => p.filter((d) => d.id !== gone.id));
+      setToDelete(null);
+      if (citation?.docId === gone.id) setCitation(null);
+      say(`${gone.name} was permanently deleted: file, text and embeddings.`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      say(err instanceof Error ? err.message : "Failed to delete document.");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   /* ---------- chat ---------- */
@@ -180,26 +334,66 @@ export default function Workspace() {
     if (!question || busy) return;
     setInput("");
     setBusy(true);
-    setMsgs((m) => [...m, { id: crypto.randomUUID(), role: "user", text: question }]);
-    const answer = await askQuestion(question);
-    const id = crypto.randomUUID();
-    setMsgs((m) => [...m, { id, role: "assistant", text: answer.text, answer }]);
-    setStreamingId(id);
-    setBusy(false);
+    const tempUserId = crypto.randomUUID();
+    setMsgs((m) => [...m, { id: tempUserId, role: "user", text: question }]);
+
+    try {
+      const answer: Answer = await askQuestion(question);
+      const id = crypto.randomUUID();
+      setMsgs((m) => [...m, { id, role: "assistant", text: answer.text, answer }]);
+      setStreamingId(id);
+    } catch (err) {
+      setMsgs((m) => m.filter((msg) => msg.id !== tempUserId));
+      setInput(question);
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      say(err instanceof Error ? err.message : "Failed to get an answer.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearChat() {
+    try {
+      await clearMessages();
+      setMsgs([]);
+      setCitation(null);
+    } catch (err) {
+      say(err instanceof Error ? err.message : "Failed to clear chat history.");
+    }
+  }
+
+  async function handleLogout() {
+    await logout().catch(() => {});
+    router.push("/login");
+    router.refresh();
   }
 
   const onStreamDone = useCallback(() => setStreamingId(null), []);
+
+  if (loadingWorkspace) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-ink-950 text-white/60">
+        <div className="flex items-center gap-3 font-mono text-xs uppercase tracking-[0.2em]">
+          <Loader2 size={15} className="animate-spin text-lens" />
+          Opening your workspace
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
       className="relative flex h-screen flex-col overflow-hidden"
       onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
-      onDrop={(e) => { e.preventDefault(); setDragging(false); replaceTarget.current = null; if (e.dataTransfer.files.length) ingest(e.dataTransfer.files); }}
+      onDrop={(e) => { e.preventDefault(); setDragging(false); replaceTarget.current = null; if (e.dataTransfer.files.length) void ingest(e.dataTransfer.files); }}
     >
       <input
-        ref={fileRef} type="file" multiple hidden accept=".pdf,.docx,.txt"
-        onChange={(e) => { if (e.target.files?.length) ingest(e.target.files); e.target.value = ""; }}
+        ref={fileRef} type="file" multiple hidden accept=".pdf,.docx,.txt,.md,.csv"
+        onChange={(e) => { if (e.target.files?.length) void ingest(e.target.files); e.target.value = ""; }}
       />
 
       {/* ambient light */}
@@ -212,8 +406,18 @@ export default function Workspace() {
           <Logo href="/" />
         </div>
         <div className="flex items-center gap-3 text-xs text-white/40">
-          <span className="hidden items-center gap-1.5 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Private to you</span>
-          <Link href="/login" className="flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 transition-colors hover:border-white/25 hover:text-white"><LogOut size={12} /> Log out</Link>
+          <span className="hidden items-center gap-1.5 sm:flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            {user ? `Private to ${user.name}` : "Private to you"}
+          </span>
+          {msgs.length > 0 && (
+            <button onClick={handleClearChat} title="Clear conversation" className="flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 transition-colors hover:border-white/25 hover:text-white">
+              <RotateCcw size={12} /> Clear
+            </button>
+          )}
+          <button onClick={handleLogout} className="flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 transition-colors hover:border-white/25 hover:text-white">
+            <LogOut size={12} /> Log out
+          </button>
         </div>
       </header>
 
@@ -244,24 +448,28 @@ export default function Workspace() {
             <div className="mx-auto w-full max-w-2xl px-5 py-10">
               {msgs.length === 0 ? (
                 <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1, ease }} className="pt-[6vh] text-center">
-                  <div className="eyebrow mb-4">{docs.filter((d) => d.status === "ready").length} documents ready</div>
+                  <div className="eyebrow mb-4">{readyDocs.length} document{readyDocs.length === 1 ? "" : "s"} ready</div>
                   <h1 className="display text-5xl text-white md:text-6xl">What do you need to <em className="text-lens-gradient not-italic">know</em>?</h1>
                   <p className="mx-auto mt-5 max-w-md text-sm leading-relaxed text-white/45">
-                    Ask anything about your documents. You'll get the answer, the page it came from, or an honest "not found".
+                    {readyDocs.length === 0
+                      ? "Drop a PDF, DOCX, or TXT file into your library to start asking grounded questions."
+                      : "Ask anything about your documents. You'll get the answer, the page it came from, or an honest \"not found\"."}
                   </p>
-                  <div className="mx-auto mt-10 grid max-w-xl gap-2.5 text-left">
-                    {SUGGESTIONS.map((s, i) => (
-                      <motion.button
-                        key={s}
-                        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 + i * 0.1, ease }}
-                        onClick={() => send(s)}
-                        className="group flex items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-sm text-white/65 transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.04] hover:text-white"
-                      >
-                        {s}
-                        <ArrowUp size={14} className="shrink-0 rotate-45 text-white/25 transition-all group-hover:text-lens" />
-                      </motion.button>
-                    ))}
-                  </div>
+                  {dynamicSuggestions.length > 0 && (
+                    <div className="mx-auto mt-10 grid max-w-xl gap-2.5 text-left">
+                      {dynamicSuggestions.map((s, i) => (
+                        <motion.button
+                          key={s}
+                          initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 + i * 0.08, ease }}
+                          onClick={() => void send(s)}
+                          className="group flex items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-sm text-white/65 transition-all duration-300 hover:border-lens/40 hover:bg-lens/[0.04] hover:text-white"
+                        >
+                          <span className="truncate">{s}</span>
+                          <ArrowUp size={14} className="shrink-0 rotate-45 text-white/25 transition-all group-hover:text-lens" />
+                        </motion.button>
+                      ))}
+                    </div>
+                  )}
                 </motion.div>
               ) : (
                 <div className="space-y-9">
@@ -291,7 +499,7 @@ export default function Workspace() {
 
           {/* composer */}
           <div className="shrink-0 px-5 pb-6 pt-2">
-            <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="glass mx-auto flex max-w-2xl items-center gap-2 rounded-2xl p-2 pl-5 transition-shadow duration-500 focus-within:shadow-[0_0_0_1px_rgba(255,180,84,0.5),0_0_50px_-12px_rgba(255,180,84,0.45)]">
+            <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="glass mx-auto flex max-w-2xl items-center gap-2 rounded-2xl p-2 pl-5 transition-shadow duration-500 focus-within:shadow-[0_0_0_1px_rgba(255,180,84,0.5),0_0_50px_-12px_rgba(255,180,84,0.45)]">
               <input
                 value={input} onChange={(e) => setInput(e.target.value)}
                 placeholder="Ask about your documents…"
@@ -352,7 +560,7 @@ export default function Workspace() {
               <p className="mt-4 text-xs text-white/35">This cannot be undone and there is no trash.</p>
               <div className="mt-7 flex justify-end gap-3">
                 <button onClick={() => setToDelete(null)} disabled={deleting} className="btn-ghost !py-2.5">Keep it</button>
-                <button onClick={confirmDelete} disabled={deleting} className="inline-flex items-center gap-2 rounded-full bg-red-500 px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-red-400 disabled:opacity-60">
+                <button onClick={() => void confirmDelete()} disabled={deleting} className="inline-flex items-center gap-2 rounded-full bg-red-500 px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-red-400 disabled:opacity-60">
                   {deleting ? "Erasing…" : "Delete forever"}
                 </button>
               </div>
